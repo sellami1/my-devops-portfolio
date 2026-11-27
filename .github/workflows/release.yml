@@ -54,9 +54,9 @@ jobs:
             kadhemsellami/my-devops-portfolio:latest
 
   deploy:
-    name: Deploy Portfolio on Windows
+    name: Deploy Portfolio on Linux
     needs: build-and-push
-    runs-on: [self-hosted, Windows, X64]
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 15
 
     steps:
