@@ -1,58 +1,3 @@
-name: Build, Publish and Deploy Portfolio
-
-on:
-  workflow_dispatch:
-    inputs:
-      image_tag:
-        description: Docker image version to build and deploy
-        required: true
-        type: string
-        default: "1.1.0"
-
-permissions:
-  contents: read
-
-jobs:
-  build-and-push:
-    name: Build and Push Docker Image
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-
-    steps:
-      - name: Checkout portfolio source code
-        uses: actions/checkout@v4
-
-      - name: Validate image version
-        shell: bash
-        env:
-          IMAGE_TAG: ${{ inputs.image_tag }}
-        run: |
-          if [[ ! "$IMAGE_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Invalid image tag. Use semantic versioning, for example 1.1.0."
-            exit 1
-          fi
-
-          echo "Building portfolio version: $IMAGE_TAG"
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Build and push versioned image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          push: true
-          tags: |
-            kadhemsellami/my-devops-portfolio:${{ inputs.image_tag }}
-            kadhemsellami/my-devops-portfolio:latest
-
   deploy:
     name: Deploy Portfolio on Linux
     needs: build-and-push
@@ -63,92 +8,88 @@ jobs:
       - name: Checkout portfolio repository
         uses: actions/checkout@v4
 
-      - name: Verify Docker Desktop
-        shell: pwsh
+      - name: Verify Docker Engine and Compose
+        shell: bash
         run: |
-          $ErrorActionPreference = "Stop"
+          set -Eeuo pipefail
 
           docker version
-          if ($LASTEXITCODE -ne 0) {
-            throw "Docker Engine is unavailable."
-          }
-
           docker compose version
-          if ($LASTEXITCODE -ne 0) {
-            throw "Docker Compose is unavailable."
-          }
+
+          echo "Docker environment is ready."
 
       - name: Pull newly published Docker image
-        shell: pwsh
+        shell: bash
         env:
           PORTFOLIO_IMAGE: kadhemsellami/my-devops-portfolio:${{ inputs.image_tag }}
         run: |
-          $ErrorActionPreference = "Stop"
+          set -Eeuo pipefail
 
-          docker compose -p my-portfolio -f docker-compose.yml pull portfolio
-
-          if ($LASTEXITCODE -ne 0) {
-            throw "Failed to pull the published Docker image."
-          }
+          docker compose -p my-portfolio \
+            -f docker-compose.yml pull portfolio
 
       - name: Deploy updated portfolio
-        shell: pwsh
+        shell: bash
         env:
           PORTFOLIO_IMAGE: kadhemsellami/my-devops-portfolio:${{ inputs.image_tag }}
         run: |
-          $ErrorActionPreference = "Stop"
+          set -Eeuo pipefail
 
-          docker compose -p my-portfolio -f docker-compose.yml up -d --no-build
+          docker compose -p my-portfolio \
+            -f docker-compose.yml up -d --no-build
 
-          if ($LASTEXITCODE -ne 0) {
-            throw "Docker Compose deployment failed."
-          }
-
-          docker compose -p my-portfolio -f docker-compose.yml ps
+          docker compose -p my-portfolio \
+            -f docker-compose.yml ps
 
       - name: Verify container health and HTTP response
-        shell: pwsh
+        shell: bash
         run: |
-          $ErrorActionPreference = "Stop"
-          $deadline = (Get-Date).AddMinutes(3)
-          $healthy = $false
+          set -Eeuo pipefail
 
-          Write-Host "Waiting for the portfolio container to become healthy..."
+          DEADLINE=$((SECONDS + 180))
+          HEALTHY=false
 
-          do {
-            $health = (
-              docker inspect --format '{{.State.Health.Status}}' my-devops-portfolio 2>$null |
-              Out-String
-            ).Trim()
+          CONTAINER_ID=$(docker compose -p my-portfolio \
+            -f docker-compose.yml ps -q portfolio)
 
-            Write-Host "Container health: $health"
+          if [[ -z "$CONTAINER_ID" ]]; then
+            echo "Portfolio container was not found."
+            exit 1
+          fi
 
-            if ($health -eq "healthy") {
-              try {
-                $response = Invoke-WebRequest `
-                  -Uri "http://localhost:3000" `
-                  -UseBasicParsing `
-                  -TimeoutSec 10
+          echo "Waiting for portfolio container to become healthy..."
 
-                if ($response.StatusCode -eq 200) {
-                  $healthy = $true
-                  break
-                }
-              }
-              catch {
-                Write-Host "HTTP endpoint is not ready yet."
-              }
-            }
+          while (( SECONDS < DEADLINE )); do
 
-            Start-Sleep -Seconds 5
-          }
-          while ((Get-Date) -lt $deadline)
+            HEALTH=$(docker inspect \
+              --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}}' \
+              "$CONTAINER_ID")
 
-          if (-not $healthy) {
-            docker compose -p my-portfolio -f docker-compose.yml logs --tail 100
-            throw "Portfolio deployment failed its health checks."
-          }
+            echo "Container health: $HEALTH"
 
-          Write-Host "Portfolio release deployed successfully."
-          Write-Host "Docker image: kadhemsellami/my-devops-portfolio:${{ inputs.image_tag }}"
-          Write-Host "Application URL: http://localhost:3000"
+            if [[ "$HEALTH" == "healthy" ]]; then
+              if curl -fsS \
+                --max-time 10 \
+                http://localhost:3000 \
+                -o /dev/null; then
+
+                HEALTHY=true
+                break
+              fi
+            fi
+
+            sleep 5
+          done
+
+          if [[ "$HEALTHY" != "true" ]]; then
+            echo "Portfolio deployment health check failed."
+
+            docker compose -p my-portfolio \
+              -f docker-compose.yml logs --tail 100 || true
+
+            exit 1
+          fi
+
+          echo "Portfolio deployment successful."
+          echo "Docker image: kadhemsellami/my-devops-portfolio:${{ inputs.image_tag }}"
+          echo "Application URL: http://localhost:3000"
