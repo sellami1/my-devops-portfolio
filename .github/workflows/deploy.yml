@@ -15,7 +15,7 @@ permissions:
 jobs:
   deploy:
     name: Deploy Portfolio on Linux
-    runs-on: [self-hosted, Linux, X64, portfolio-deploy]
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 10
 
     steps:
